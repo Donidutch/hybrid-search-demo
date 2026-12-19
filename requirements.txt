@@ -1,0 +1,10 @@
+# The search code itself, pinned to one commit (keyword search and fusion come from here).
+hybrid-retrieval @ git+https://github.com/Donidutch/hybrid-retrieval@c047752120270ce5d84f514f202132b86fffab47
+numpy==2.5.5
+scipy==1.18.1
+onnxruntime==1.32.0
+tokenizers==0.23.3
+fastapi==0.168.3
+uvicorn==0.58.0
+snowballstemmer==3.2.1
+typer==0.29.5

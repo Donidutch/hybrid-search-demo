@@ -1,0 +1,16 @@
+# Render blueprint: one free web service (512 MB). Measured at about 380 MB under load.
+services:
+  - type: web
+    name: hybrid-search-demo
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: ALLOWED_ORIGINS
+        value: "*"
