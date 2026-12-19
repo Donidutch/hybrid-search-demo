@@ -3,7 +3,8 @@
 Same method and the same package as search-api/, cut down to fit a 512 MB free server:
 - keyword search: hybrid-retrieval's own BM25 and inverted index, unchanged;
 - query embeddings: the same model (BAAI/bge-small-en-v1.5) run with ONNX Runtime instead of PyTorch;
-- document embeddings: the ones hybrid-retrieval computed, stored as 8-bit numbers;
+- document embeddings: the ones hybrid-retrieval computed, stored as 8-bit numbers, with a
+  64-number version used to shortlist documents before exact scoring;
 - only titles and links are kept in memory, not the full text of every paper;
 - term counts in the index are stored as one byte each.
 """
@@ -39,7 +40,14 @@ QUERY_PREFIX = "Represent this sentence for searching relevant passages: "  # bg
 class OnnxDense:
     """Dense retrieval: cosine similarity between the query and every document embedding."""
 
-    def __init__(self, model_dir: Path, embeddings: np.ndarray, chunk: int = 4_000):
+    def __init__(
+        self,
+        model_dir: Path,
+        embeddings: np.ndarray,
+        coarse: np.ndarray,
+        projection: np.ndarray,
+        shortlist: int = 5_000,
+    ):
         self.tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
@@ -48,7 +56,8 @@ class OnnxDense:
             str(model_dir / "onnx" / "model_quantized.onnx"), options, providers=["CPUExecutionProvider"]
         )
         self.inputs = {i.name for i in self.session.get_inputs()}
-        self.embeddings, self.chunk = embeddings, chunk
+        self.embeddings, self.coarse, self.projection = embeddings, coarse, projection
+        self.shortlist = shortlist
 
     def encode(self, query: str) -> np.ndarray:
         enc = self.tokenizer.encode(QUERY_PREFIX + query)  # queries are capped at 200 characters, far below the model's 512 tokens
@@ -62,10 +71,14 @@ class OnnxDense:
         return cls / np.linalg.norm(cls)
 
     def scores(self, query: str) -> np.ndarray:
+        """Two steps, because the free server has very little CPU: a cheap pass over all
+        documents with 64-number versions of the embeddings picks a shortlist, then the
+        shortlist is scored with the full embeddings. Documents outside it score -inf."""
         q = self.encode(query)
-        out = np.empty(len(self.embeddings), dtype=np.float64)
-        for start in range(0, len(self.embeddings), self.chunk):  # in chunks: no full float copy
-            out[start : start + self.chunk] = self.embeddings[start : start + self.chunk].astype(np.float32) @ q
+        rough = self.coarse @ (q @ self.projection)
+        short = np.argpartition(-rough, self.shortlist)[: self.shortlist]
+        out = np.full(len(self.embeddings), -np.inf, dtype=np.float64)
+        out[short] = self.embeddings[short].astype(np.float32) @ q
         return out
 
 
@@ -130,7 +143,12 @@ TITLES = Lines(DATA_DIR / "titles.txt")
 ds = SlimDataset("trec-covid", RowIds(len(TITLES)), TITLES, Empty(), {}, {})
 analyzer = VARIANTS[FUSION_VARIANT]
 bm25 = BM25(InvertedIndex.load(DATA_DIR / "index" / FUSION_VARIANT), analyzer)
-dense = OnnxDense(DATA_DIR / "model", np.load(DATA_DIR / "embeddings.int8.npy"))
+dense = OnnxDense(
+    DATA_DIR / "model",
+    np.load(DATA_DIR / "embeddings.int8.npy"),
+    np.load(DATA_DIR / "embeddings.pca64.npy"),
+    np.load(DATA_DIR / "projection.npy"),
+)
 keyword_search = Searcher(ds, bm25)
 hybrid_search = Searcher(ds, bm25, dense)
 
